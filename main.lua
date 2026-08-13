@@ -246,6 +246,9 @@ function Dither256:unhookUpdateWindow()
 end
 
 function Dither256:shouldDither()
+    -- 检测UI弹出状态，避免UI抖动（优先级最高，强制启用也不抖UI）
+    if self:isUIVisible() then return false end
+
     local doc_key = self:getCurrentDocKey()
 
     -- 检查当前文档的覆盖设置
@@ -285,14 +288,16 @@ function Dither256:isUIVisible()
     -- 使用更可靠的方法检测UI是否可见
     local UIManager = require("ui/uimanager")
 
-    -- 方法1：检查是否有全屏widget
-    if UIManager.fullscreen then
+    -- 检查widget/窗口栈深度
+    -- 栈深度大于1说明有UI覆盖在文档上（菜单、对话框等）
+    -- 新版KOReader使用 _window_stack，旧版本使用 _widget_stack
+    local stack = UIManager._window_stack or UIManager._widget_stack
+    if stack and #stack > 1 then
         return true
     end
 
-    -- 方法2：检查widget栈深度
-    -- 如果栈深度大于1，说明有UI覆盖在文档上
-    if UIManager._widget_stack and #UIManager._widget_stack > 1 then
+    -- 检查是否有全屏widget（旧版本KOReader的字段）
+    if UIManager.fullscreen then
         return true
     end
 
