@@ -5,6 +5,8 @@
 
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local ffi = require("ffi")
+local _ = require("gettext")
+local localize = require("localize")
 
 ffi.cdef[[
 int __android_log_print(int prio, const char* tag, const char* fmt, ...);
@@ -35,6 +37,7 @@ local Dither256 = WidgetContainer:extend{
 }
 
 function Dither256:init()
+    localize.setup()
     self:loadSettings()
 
     if self.ui and self.ui.menu then
@@ -47,18 +50,20 @@ function Dither256:init()
 end
 
 function Dither256:addToMainMenu(menu_items)
+    localize.setup()
     menu_items.dither256 = {
         sorting_hint = "more_tools",
-        text = "256阶灰度抖动",
+        text = _("256-level grayscale dither"),
         sub_item_table = self:getSubMenuItems(),
     }
 end
 
 function Dither256:getSubMenuItems()
+    localize.setup()
     local items = {}
 
     table.insert(items, {
-        text = "全局启用抖动",
+        text = _("Enable dithering globally"),
         checked_func = function() return self.global_enabled end,
         callback = function()
             self.global_enabled = not self.global_enabled
@@ -79,34 +84,34 @@ function Dither256:getSubMenuItems()
     local doc_key = self:getCurrentDocKey()
     local current_override = doc_key and self.doc_overrides[doc_key] or nil
 
-    local status_text = "跟随全局"
+    local status_text = _("Follow global")
     if current_override == true then
-        status_text = "强制启用"
+        status_text = _("Force enable")
     elseif current_override == false then
-        status_text = "强制禁用"
+        status_text = _("Force disable")
     end
 
     table.insert(items, {
-        text = "当前文档" .. "：" .. status_text,
+        text = _("Current document: ") .. status_text,
         enabled = false,
     })
 
     table.insert(items, {
-        text = "  → " .. "强制启用",
+        text = "  → " .. _("Force enable"),
         callback = function()
             self:setDocOverride(true)
         end,
     })
 
     table.insert(items, {
-        text = "  → " .. "强制禁用",
+        text = "  → " .. _("Force disable"),
         callback = function()
             self:setDocOverride(false)
         end,
     })
 
     table.insert(items, {
-        text = "  → " .. "跟随全局",
+        text = "  → " .. _("Follow global"),
         callback = function()
             self:setDocOverride(nil)
         end,
@@ -118,7 +123,7 @@ function Dither256:getSubMenuItems()
     })
 
     table.insert(items, {
-        text = "关于",
+        text = _("About"),
         callback = function()
             self:showAbout()
         end,
@@ -144,10 +149,10 @@ function Dither256:setDocOverride(value)
         end
         self:saveSettings()
 
-        local status = "跟随全局"
-        if value == true then status = "强制启用"
-        elseif value == false then status = "强制禁用" end
-        self:showMessage("当前文档已设为" .. "：" .. status)
+        local status = _("Follow global")
+        if value == true then status = _("Force enable")
+        elseif value == false then status = _("Force disable") end
+        self:showMessage(_("Current document set to: ") .. status)
 
         local UIManager = require("ui/uimanager")
         UIManager:setDirty("all", "partial")
@@ -158,23 +163,24 @@ function Dither256:showMessage(msg)
     local UIManager = require("ui/uimanager")
     local InfoMessage = require("ui/widget/infomessage")
     UIManager:show(InfoMessage:new{
-        title = "256阶灰度抖动",
+        title = _("256-level grayscale dither"),
         text = msg,
     })
 end
 
 function Dither256:showAbout()
-    local info = "Floyd-Steinberg误差扩散算法" .. "\n" .. "优化墨水屏显示效果" .. "\n\n"
+    localize.setup()
+    local info = _("Floyd-Steinberg error diffusion algorithm") .. "\n" .. _("Optimizes e-ink display quality") .. "\n\n"
 
     local doc_key = self:getCurrentDocKey()
     if doc_key then
-        info = info .. "当前文档" .. "：" .. doc_key:match("([^/]+)$") .. "\n"
+        info = info .. _("Current document: ") .. doc_key:match("([^/]+)$") .. "\n"
 
         local ext = doc_key:match("%.([^%.]+)$")
         if ext then
             ext = ext:lower()
             if ALWAYS_DITHER_FORMATS[ext] then
-                info = info .. "格式" .. "：" .. ext:upper() .. " (" .. "漫画/图片格式" .. ")\n"
+                info = info .. _("Format: ") .. ext:upper() .. _(" (comic/image)") .. "\n"
             end
         end
 
@@ -182,20 +188,20 @@ function Dither256:showAbout()
         if doc.getDrawnImagesStatistics then
             local img_count, img_coverage = doc:getDrawnImagesStatistics()
             if img_count and img_coverage then
-                info = info .. "图片数" .. "：" .. (img_count or 0) .. "\n"
-                info = info .. "覆盖率" .. "：" .. string.format("%.2f", (img_coverage or 0) * 100) .. "%%\n"
+                info = info .. _("Image count: ") .. (img_count or 0) .. "\n"
+                info = info .. _("Coverage: ") .. string.format("%.2f", (img_coverage or 0) * 100) .. "%\n"
             end
         end
     else
-        info = info .. "当前无文档打开" .. "\n"
+        info = info .. _("No document open") .. "\n"
     end
 
-    info = info .. "\n" .. "全局开关" .. "：" .. (self.global_enabled and "开启" or "关闭")
+    info = info .. "\n" .. (self.global_enabled and _("Global toggle: On") or _("Global toggle: Off"))
     if doc_key and self.doc_overrides[doc_key] ~= nil then
         if self.doc_overrides[doc_key] then
-            info = info .. "\n" .. "当前文档" .. "：" .. "强制启用"
+            info = info .. "\n" .. _("Current document: ") .. _("Force enable")
         else
-            info = info .. "\n" .. "当前文档" .. "：" .. "强制禁用"
+            info = info .. "\n" .. _("Current document: ") .. _("Force disable")
         end
     end
 

@@ -1,6 +1,9 @@
 local _ = require("gettext")
+local localize = require("localize")
+
+localize.setup()
 
 return {
-    fullname = _("256阶灰度抖动"),
-    description = _([[将256阶灰度图片通过抖动算法转换为16阶灰度显示，优化墨水屏显示效果。]]),
+    fullname = _("256-level grayscale dither"),
+    description = _([[Converts 256-level grayscale images to 16-level grayscale using dithering, optimizing e-ink display quality.]]),
 }

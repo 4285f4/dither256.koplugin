@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: dither256\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-08-11 10:00+0800\n"
-"PO-Revision-Date: 2026-08-11 10:00+0800\n"
+"POT-Creation-Date: 2026-08-13 00:00+0000\n"
+"PO-Revision-Date: 2026-08-13 00:00+0000\n"
 "Last-Translator: \n"
 "Language-Team: English\n"
 "Language: en\n"
@@ -13,56 +13,56 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-msgid "256阶灰度抖动"
-msgstr "256-level Grayscale Dithering"
+msgid "256-level grayscale dither"
+msgstr "256-level grayscale dither"
 
-msgid "全局启用抖动"
-msgstr "Enable Dithering Globally"
+msgid "Enable dithering globally"
+msgstr "Enable dithering globally"
 
-msgid "跟随全局"
-msgstr "Follow Global"
+msgid "Follow global"
+msgstr "Follow global"
 
-msgid "强制启用"
-msgstr "Force Enable"
+msgid "Force enable"
+msgstr "Force enable"
 
-msgid "强制禁用"
-msgstr "Force Disable"
+msgid "Force disable"
+msgstr "Force disable"
 
-msgid "当前文档"
-msgstr "Current Document"
+msgid "Current document: "
+msgstr "Current document: "
 
-msgid "当前文档已设为"
-msgstr "Document set to"
+msgid "Current document set to: "
+msgstr "Current document set to: "
 
-msgid "关于"
+msgid "About"
 msgstr "About"
 
-msgid "Floyd-Steinberg误差扩散算法"
-msgstr "Floyd-Steinberg Error Diffusion Algorithm"
+msgid "Floyd-Steinberg error diffusion algorithm"
+msgstr "Floyd-Steinberg error diffusion algorithm"
 
-msgid "优化墨水屏显示效果"
-msgstr "Optimize e-ink display quality"
+msgid "Optimizes e-ink display quality"
+msgstr "Optimizes e-ink display quality"
 
-msgid "当前无文档打开"
+msgid "Format: "
+msgstr "Format: "
+
+msgid " (comic/image)"
+msgstr " (comic/image)"
+
+msgid "Image count: "
+msgstr "Image count: "
+
+msgid "Coverage: "
+msgstr "Coverage: "
+
+msgid "No document open"
 msgstr "No document open"
 
-msgid "格式"
-msgstr "Format"
+msgid "Global toggle: On"
+msgstr "Global toggle: On"
 
-msgid "漫画/图片格式"
-msgstr "Comic/Image format"
+msgid "Global toggle: Off"
+msgstr "Global toggle: Off"
 
-msgid "图片数"
-msgstr "Image count"
-
-msgid "覆盖率"
-msgstr "Coverage"
-
-msgid "全局开关"
-msgstr "Global switch"
-
-msgid "开启"
-msgstr "On"
-
-msgid "关闭"
-msgstr "Off"
+msgid "Converts 256-level grayscale images to 16-level grayscale using dithering, optimizing e-ink display quality."
+msgstr "Converts 256-level grayscale images to 16-level grayscale using dithering, optimizing e-ink display quality."

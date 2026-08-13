@@ -24,9 +24,26 @@
 koreader/
 └── plugins/
     └── dither256.koplugin/
-        ├── _meta.lua      # 插件元数据
-        └── main.lua       # 主逻辑
+        ├── _meta.lua          # 插件元数据
+        ├── main.lua           # 主逻辑
+        ├── localize.lua       # 运行时翻译加载
+        ├── locales/           # 源码 .po 翻译文件（英文 msgid）
+        │   ├── en.po
+        │   └── zh_CN.po
+        └── l10n/              # 编译后的 .mo 翻译文件
+            ├── en/koreader.mo
+            └── zh_CN/koreader.mo
 ```
+（仓库根目录另有 `tools/compile_mo.py`，用于把 .po 编译成 .mo）
+
+## 翻译机制
+
+- 源码中的用户可见字符串全部为英文 msgid 并包 `_()`。
+- 插件在加载时通过 `localize.setup()` 调用 KOReader 的 `GetText.loadMO()`，将 `l10n/<语言>/koreader.mo` 合并进全局翻译表，无需重新编译 KOReader。
+- 语言为 "English"（gettext 的 C locale，本地化被禁用）时直接显示英文 msgid；`en_GB`/`zh_CN` 等语言会加载对应翻译。
+- 修改翻译后需重新编译 .mo（无需 msgfmt，仓库内置脚本）：
+  `python tools/compile_mo.py locales/zh_CN.po l10n/zh_CN/koreader.mo`
+
 
 ## 使用方法
 

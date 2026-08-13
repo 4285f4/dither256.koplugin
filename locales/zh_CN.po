@@ -3,65 +3,66 @@ msgid ""
 msgstr ""
 "Project-Id-Version: dither256\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-08-11 10:00+0800\n"
-"PO-Revision-Date: 2026-08-11 10:00+0800\n"
+"POT-Creation-Date: 2026-08-13 00:00+0000\n"
+"PO-Revision-Date: 2026-08-13 00:00+0000\n"
 "Last-Translator: \n"
 "Language-Team: Chinese (Simplified)\n"
 "Language: zh_CN\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
 
-msgid "256阶灰度抖动"
+msgid "256-level grayscale dither"
 msgstr "256阶灰度抖动"
 
-msgid "全局启用抖动"
+msgid "Enable dithering globally"
 msgstr "全局启用抖动"
 
-msgid "跟随全局"
+msgid "Follow global"
 msgstr "跟随全局"
 
-msgid "强制启用"
+msgid "Force enable"
 msgstr "强制启用"
 
-msgid "强制禁用"
+msgid "Force disable"
 msgstr "强制禁用"
 
-msgid "当前文档"
-msgstr "当前文档"
+msgid "Current document: "
+msgstr "当前文档："
 
-msgid "当前文档已设为"
-msgstr "当前文档已设为"
+msgid "Current document set to: "
+msgstr "当前文档已设为："
 
-msgid "关于"
+msgid "About"
 msgstr "关于"
 
-msgid "Floyd-Steinberg误差扩散算法"
+msgid "Floyd-Steinberg error diffusion algorithm"
 msgstr "Floyd-Steinberg误差扩散算法"
 
-msgid "优化墨水屏显示效果"
+msgid "Optimizes e-ink display quality"
 msgstr "优化墨水屏显示效果"
 
-msgid "当前无文档打开"
+msgid "Format: "
+msgstr "格式："
+
+msgid " (comic/image)"
+msgstr "（漫画/图片格式）"
+
+msgid "Image count: "
+msgstr "图片数："
+
+msgid "Coverage: "
+msgstr "覆盖率："
+
+msgid "No document open"
 msgstr "当前无文档打开"
 
-msgid "格式"
-msgstr "格式"
+msgid "Global toggle: On"
+msgstr "全局开关：开启"
 
-msgid "漫画/图片格式"
-msgstr "漫画/图片格式"
+msgid "Global toggle: Off"
+msgstr "全局开关：关闭"
 
-msgid "图片数"
-msgstr "图片数"
-
-msgid "覆盖率"
-msgstr "覆盖率"
-
-msgid "全局开关"
-msgstr "全局开关"
-
-msgid "开启"
-msgstr "开启"
-
-msgid "关闭"
-msgstr "关闭"
+msgid "Converts 256-level grayscale images to 16-level grayscale using dithering, optimizing e-ink display quality."
+msgstr "将256阶灰度图片通过抖动算法转换为16阶灰度显示，优化墨水屏显示效果。"
