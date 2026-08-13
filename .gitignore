@@ -1,0 +1,15 @@
+# 忽略临时文件
+*.swp
+*.swo
+*~
+
+# 忽略日志文件
+*.log
+
+# 忽略系统文件
+.DS_Store
+Thumbs.db
+
+# 忽略备份文件
+*.bak
+*.backup
