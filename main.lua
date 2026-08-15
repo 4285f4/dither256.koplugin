@@ -311,8 +311,22 @@ function Dither256:hookUpdateWindow()
     self._orig_updateWindow = mt._updateWindow
     local self_ref = self
 
+    -- ImageViewer 主动声明 dithered=true，应对其全屏图片做像素级抖动。
+    -- 定义为局部函数，不往 Dither256 类上加新方法，避免干扰 JIT trace。
+    local function viewerWantsDither(bb)
+        local UIManager = require("ui/uimanager")
+        local stack = UIManager._window_stack or UIManager._widget_stack
+        if stack and #stack > 1 then
+            local top_entry = stack[#stack]
+            if top_entry and top_entry.widget and top_entry.widget.dithered then
+                return self_ref:hasImageContent(bb)
+            end
+        end
+        return false
+    end
+
     mt._updateWindow = function(s)
-        if self_ref:shouldDither(s.bb) then
+        if self_ref:shouldDither(s.bb) or viewerWantsDither(s.bb) then
             self_ref:ditherBB(s.bb)
         end
         return self._orig_updateWindow(s)
@@ -397,29 +411,9 @@ function Dither256:unhookSetDirty()
     dbg("已禁用漫画页强制全刷")
 end
 
-function Dither256:isTopDithered()
-    local UIManager = require("ui/uimanager")
-    local stack = UIManager._window_stack or UIManager._widget_stack
-    if stack and #stack > 1 then
-        local top_entry = stack[#stack]
-        if top_entry and top_entry.widget and top_entry.widget.dithered then
-            return true
-        end
-    end
-    return false
-end
-
 function Dither256:shouldDither(bb)
     -- 检测UI弹出状态，避免UI抖动（优先级最高，强制启用也不抖UI）
-    -- 但 ImageViewer 等主动声明 dithered 的全屏 widget 视为"内容"而非"UI"
-    local top_is_dithered = false
-    if self:isUIVisible() then
-        if self:isTopDithered() then
-            top_is_dithered = true
-        else
-            return false
-        end
-    end
+    if self:isUIVisible() then return false end
 
     local doc_key = self:getCurrentDocKey()
 
@@ -432,11 +426,6 @@ function Dither256:shouldDither(bb)
     if not self.global_enabled then return false end
     if not self.ui then return false end
     if not self.ui.document then return false end
-
-    -- ImageViewer 在顶层时 CRE 统计已过时，直接做像素检测
-    if top_is_dithered then
-        return self:hasImageContent(bb)
-    end
 
     local doc = self.ui.document
 
