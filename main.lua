@@ -1,12 +1,18 @@
 --[[
-256阶灰度抖动插件 - v12
+256阶灰度抖动插件 - v14
 检测UI弹出状态，避免UI抖动
+FFI 直写 blitbuffer + 查表消除除法，显著提升抖动速度
 --]]
 
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local ffi = require("ffi")
+local bit = require("bit")
 local _ = require("gettext")
 local localize = require("localize")
+
+local band = bit.band
+local lshift = bit.lshift
+local rshift = bit.rshift
 
 ffi.cdef[[
 int __android_log_print(int prio, const char* tag, const char* fmt, ...);
@@ -19,6 +25,13 @@ end
 -- 图片覆盖率阈值
 local IMAGE_COVERAGE_THRESHOLD = 0.075
 
+-- KOReader blitbuffer 类型 (ffi/blitbuffer.lua)
+local TYPE_BB8 = 1
+local TYPE_BB8A = 2
+local TYPE_BBRGB16 = 3
+local TYPE_BBRGB24 = 4
+local TYPE_BBRGB32 = 5
+
 -- 漫画/图片格式
 local ALWAYS_DITHER_FORMATS = {
     cbz = true, cbr = true, cbt = true, cb7 = true,
@@ -26,6 +39,45 @@ local ALWAYS_DITHER_FORMATS = {
     bmp = true, tiff = true, tif = true, webp = true,
     svg = true,
 }
+
+-- 预计算查找表，消除每像素的除法（ARM 上除法很慢）
+-- 必须用 FFI 数组而非 Lua 表：FFI 数组可用 cdata 键直接索引且能被 JIT 跟踪
+local ERR_OFFSET = 2048
+local ERR_RANGE = ERR_OFFSET * 2
+local LEVEL_TBL = ffi.new("int16_t[?]", ERR_RANGE)
+local E7_TBL = ffi.new("int16_t[?]", ERR_RANGE)
+local E5_TBL = ffi.new("int16_t[?]", ERR_RANGE)
+local E3_TBL = ffi.new("int16_t[?]", ERR_RANGE)
+local E1_TBL = ffi.new("int16_t[?]", ERR_RANGE)
+for i = 0, ERR_RANGE - 1 do
+    local e = i - ERR_OFFSET
+    local lvl = math.floor((e + 8) / 17)
+    if lvl < 0 then lvl = 0 elseif lvl > 15 then lvl = 15 end
+    LEVEL_TBL[i] = lvl * 17
+    E7_TBL[i] = math.floor(e * 7 / 16)
+    E5_TBL[i] = math.floor(e * 5 / 16)
+    E3_TBL[i] = math.floor(e * 3 / 16)
+    E1_TBL[i] = math.floor(e / 16)
+end
+local LUMA_R = ffi.new("double[256]")
+local LUMA_G = ffi.new("double[256]")
+local LUMA_B = ffi.new("double[256]")
+for v = 0, 255 do
+    LUMA_R[v] = v * 0.299
+    LUMA_G[v] = v * 0.587
+    LUMA_B[v] = v * 0.114
+end
+local LUMA_R16 = ffi.new("double[32]")
+local LUMA_G16 = ffi.new("double[64]")
+local LUMA_B16 = ffi.new("double[32]")
+for v = 0, 31 do
+    local e = lshift(v, 3) + rshift(v, 2)
+    LUMA_R16[v] = e * 0.299
+    LUMA_B16[v] = e * 0.114
+end
+for v = 0, 63 do
+    LUMA_G16[v] = (lshift(v, 2) + rshift(v, 4)) * 0.587
+end
 
 local Dither256 = WidgetContainer:extend{
     name = "dither256",
@@ -39,6 +91,10 @@ local Dither256 = WidgetContainer:extend{
 function Dither256:init()
     localize.setup()
     self:loadSettings()
+    if jit.opt and jit.opt.start then
+        pcall(jit.opt.start, "hotloop=150", "maxmcode=8192")
+        dbg("jit.opt: hotloop=150 maxmcode=8192")
+    end
 
     if self.ui and self.ui.menu then
         self.ui.menu:registerToMainMenu(self)
@@ -306,7 +362,460 @@ end
 
 function Dither256:ditherBB(bb)
     if not bb then return end
+    local t0 = os.clock()
+    local used_fast = self:fastDither(bb)
+    if not used_fast then
+        self:slowDither(bb)
+    end
+    local dt = (os.clock() - t0) * 1000
+    local js = tostring(jit.status()):gsub("\n", ";")
+    local tc = ""
+    if jit.util and jit.util.tracecount then
+        tc = " TC=" .. jit.util.tracecount()
+    end
+    dbg(string.format("dither %s w=%d h=%d type=%d rot=%d inv=%d %.1fms JIT=%s%s GC=%.1fMB",
+        used_fast and "FAST" or "SLOW",
+        bb:getWidth(), bb:getHeight(),
+        bb:getType(), bb:getRotation(), bb:getInverse(),
+        dt, js, tc, collectgarbage("count") / 1024))
+end
 
+function Dither256:fastDither(bb)
+    if bb.data == nil then return false end
+    local bbtype = bb:getType()
+    if bbtype == TYPE_BB8 then
+        self:_ditherGray8(bb)
+        return true
+    elseif bbtype == TYPE_BB8A then
+        self:_ditherGray8A(bb)
+        return true
+    elseif bbtype == TYPE_BBRGB16 then
+        self:_ditherRGB16(bb)
+        return true
+    elseif bbtype == TYPE_BBRGB24 then
+        self:_ditherRGB24(bb)
+        return true
+    elseif bbtype == TYPE_BBRGB32 then
+        self:_ditherRGB32(bb)
+        return true
+    end
+    return false
+end
+
+function Dither256:_ensureErrorBuffers(w)
+    if self._err_w ~= w then
+        self._curr_err = ffi.new("int[?]", w)
+        self._next_err = ffi.new("int[?]", w)
+        self._err_w = w
+    end
+    local isz = ffi.sizeof("int")
+    ffi.fill(self._curr_err, w * isz, 0)
+    ffi.fill(self._next_err, w * isz, 0)
+end
+
+function Dither256:_ditherRGB32(bb)
+    -- 强制调用边界：本函数禁用 JIT（每次被解释器调用，开销可忽略），
+    -- 实际循环在 _ditherLoopRGB32 里自成独立 trace，
+    -- 避免被 KOReader 渲染大 trace 内联卷入重录风暴（风暴时抖动不再被解释执行）。
+    if not self._rgb32_off and jit.off then
+        self._rgb32_off = true
+        pcall(jit.off, Dither256._ditherRGB32)
+    end
+    local w = bb:getWidth()
+    local h = bb:getHeight()
+    if w < 1 or h < 1 then return end
+    -- 字节指针逐通道读写：只写前 3 字节（保留 alpha/高位字节），
+    -- 快速路径实测比 uint32+位运算快 ~10%，语义与 slowDither 一致
+    local data = ffi.cast("uint8_t*", bb.data)
+    local stride = tonumber(bb.stride)
+    local rowstep = stride
+    local rot = bb:getRotation()
+    local inverse = bb:getInverse() == 1
+    local bw = bb.w
+    local bh = bb.h
+    local step
+    if rot == 1 then
+        step = rowstep
+    elseif rot == 2 then
+        step = -4
+    elseif rot == 3 then
+        step = -rowstep
+    else
+        step = 4
+    end
+    self:_ensureErrorBuffers(w)
+    local curr_err = self._curr_err
+    local next_err = self._next_err
+    self:_ditherLoopRGB32(data, rowstep, step, rot, inverse, bw, bh,
+        w, h, w - 1, h - 1, curr_err, next_err)
+end
+
+function Dither256:_ditherLoopRGB32(data, rowstep, step, rot, inverse, bw, bh,
+        w, h, wm1, hm1, curr_err, next_err)
+    local floor = math.floor
+    local isz = ffi.sizeof("int")
+    for y = 0, h - 1 do
+        local base
+        if rot == 1 then
+            base = (bw - 1 - y) * 4
+        elseif rot == 2 then
+            base = rowstep * (bh - 1 - y) + (bw - 1) * 4
+        elseif rot == 3 then
+            base = y * 4 + rowstep * (bh - 1)
+        else
+            base = rowstep * y
+        end
+        local p = data + base
+        for x = 0, w - 1 do
+            local r = tonumber(p[0])
+            local g = tonumber(p[1])
+            local b = tonumber(p[2])
+            local gray = floor(0.299 * r + 0.587 * g + 0.114 * b)
+            if inverse then gray = 255 - gray end
+            gray = gray + curr_err[x]
+            local level = floor((gray + 8) / 17)
+            if level < 0 then
+                level = 0
+            elseif level > 15 then
+                level = 15
+            end
+            local new_gray = level * 17
+            local err = gray - new_gray
+            if inverse then new_gray = 255 - new_gray end
+            p[0] = new_gray
+            p[1] = new_gray
+            p[2] = new_gray
+            if x < wm1 then
+                curr_err[x + 1] = curr_err[x + 1] + floor(err * 7 / 16)
+            end
+            if y < hm1 then
+                if x > 0 then
+                    next_err[x - 1] = next_err[x - 1] + floor(err * 3 / 16)
+                end
+                next_err[x] = next_err[x] + floor(err * 5 / 16)
+                if x < wm1 then
+                    next_err[x + 1] = next_err[x + 1] + floor(err * 1 / 16)
+                end
+            end
+            p = p + step
+        end
+        ffi.copy(curr_err, next_err, w * isz)
+        ffi.fill(next_err, w * isz, 0)
+    end
+end
+
+function Dither256:_ditherRGB16(bb)
+    local w = bb:getWidth()
+    local h = bb:getHeight()
+    if w < 1 or h < 1 then return end
+    local data = ffi.cast("uint16_t*", bb.data)
+    local stride = tonumber(bb.stride)
+    local rot = bb:getRotation()
+    local inverse = bb:getInverse() == 1
+    local bw = bb.w
+    local bh = bb.h
+    local rowstep16 = rshift(stride, 1)
+    local step
+    if rot == 1 then
+        step = rowstep16
+    elseif rot == 2 then
+        step = -1
+    elseif rot == 3 then
+        step = -rowstep16
+    else
+        step = 1
+    end
+    self:_ensureErrorBuffers(w)
+    local curr_err = self._curr_err
+    local next_err = self._next_err
+    local wm1 = w - 1
+    local hm1 = h - 1
+    local isz = ffi.sizeof("int")
+    local level_tbl = LEVEL_TBL
+    local e7 = E7_TBL
+    local e5 = E5_TBL
+    local e3 = E3_TBL
+    local e1 = E1_TBL
+    local lr16 = LUMA_R16
+    local lg16 = LUMA_G16
+    local lb16 = LUMA_B16
+    local err_offset = ERR_OFFSET
+    local err_max = ERR_RANGE - 1
+
+    for y = 0, h - 1 do
+        local base
+        if rot == 1 then
+            base = data + (bw - 1 - y)
+        elseif rot == 2 then
+            base = data + rowstep16 * (bh - 1 - y) + (bw - 1)
+        elseif rot == 3 then
+            base = data + rowstep16 * (bh - 1) + y
+        else
+            base = data + rowstep16 * y
+        end
+        local p = base
+        for x = 0, w - 1 do
+            local v = p[0]
+            local gray = math.floor(lr16[rshift(v, 11)] + lg16[band(rshift(v, 5), 0x3F)] + lb16[band(v, 0x1F)])
+            if inverse then gray = 255 - gray end
+            local ge = gray + curr_err[x]
+            local idx = ge + err_offset
+            if idx < 0 then idx = 0 elseif idx > err_max then idx = err_max end
+            local new_gray = level_tbl[idx]
+            local err = ge - new_gray
+            if inverse then new_gray = 255 - new_gray end
+            local g5 = rshift(new_gray, 3)
+            local g6n = rshift(new_gray, 2)
+            p[0] = lshift(g5, 11) + lshift(g6n, 5) + g5
+            local eidx = err + err_offset
+            if eidx < 0 then eidx = 0 elseif eidx > err_max then eidx = err_max end
+            if x < wm1 then
+                curr_err[x + 1] = curr_err[x + 1] + e7[eidx]
+            end
+            if y < hm1 then
+                if x > 0 then
+                    next_err[x - 1] = next_err[x - 1] + e3[eidx]
+                end
+                next_err[x] = next_err[x] + e5[eidx]
+                if x < wm1 then
+                    next_err[x + 1] = next_err[x + 1] + e1[eidx]
+                end
+            end
+            p = p + step
+        end
+        ffi.copy(curr_err, next_err, w * isz)
+        ffi.fill(next_err, w * isz, 0)
+    end
+end
+
+function Dither256:_ditherRGB24(bb)
+    local w = bb:getWidth()
+    local h = bb:getHeight()
+    if w < 1 or h < 1 then return end
+    local data = ffi.cast("uint8_t*", bb.data)
+    local stride = tonumber(bb.stride)
+    local rot = bb:getRotation()
+    local inverse = bb:getInverse() == 1
+    local bw = bb.w
+    local bh = bb.h
+    self:_ensureErrorBuffers(w)
+    local curr_err = self._curr_err
+    local next_err = self._next_err
+    local wm1 = w - 1
+    local hm1 = h - 1
+    local isz = ffi.sizeof("int")
+    local level_tbl = LEVEL_TBL
+    local e7 = E7_TBL
+    local e5 = E5_TBL
+    local e3 = E3_TBL
+    local e1 = E1_TBL
+    local luma_r = LUMA_R
+    local luma_g = LUMA_G
+    local luma_b = LUMA_B
+    local err_offset = ERR_OFFSET
+    local err_max = ERR_RANGE - 1
+
+    for y = 0, h - 1 do
+        local base, dx
+        if rot == 1 then
+            base = (bw - 1 - y) * 3
+            dx = stride
+        elseif rot == 2 then
+            base = stride * (bh - 1 - y) + (bw - 1) * 3
+            dx = -3
+        elseif rot == 3 then
+            base = y * 3 + stride * (bh - 1)
+            dx = -stride
+        else
+            base = stride * y
+            dx = 3
+        end
+        for x = 0, w - 1 do
+            local off = base + x * dx
+            local r = data[off]
+            local g = data[off + 1]
+            local b = data[off + 2]
+            local gray = math.floor(luma_r[r] + luma_g[g] + luma_b[b])
+            if inverse then gray = 255 - gray end
+            local ge = gray + curr_err[x]
+            local idx = ge + err_offset
+            if idx < 0 then idx = 0 elseif idx > err_max then idx = err_max end
+            local new_gray = level_tbl[idx]
+            local err = ge - new_gray
+            if inverse then new_gray = 255 - new_gray end
+            data[off] = new_gray
+            data[off + 1] = new_gray
+            data[off + 2] = new_gray
+            local eidx = err + err_offset
+            if eidx < 0 then eidx = 0 elseif eidx > err_max then eidx = err_max end
+            if x < wm1 then
+                curr_err[x + 1] = curr_err[x + 1] + e7[eidx]
+            end
+            if y < hm1 then
+                if x > 0 then
+                    next_err[x - 1] = next_err[x - 1] + e3[eidx]
+                end
+                next_err[x] = next_err[x] + e5[eidx]
+                if x < wm1 then
+                    next_err[x + 1] = next_err[x + 1] + e1[eidx]
+                end
+            end
+        end
+        ffi.copy(curr_err, next_err, w * isz)
+        ffi.fill(next_err, w * isz, 0)
+    end
+end
+
+function Dither256:_ditherGray8(bb)
+    local w = bb:getWidth()
+    local h = bb:getHeight()
+    if w < 1 or h < 1 then return end
+    local data = ffi.cast("uint8_t*", bb.data)
+    local stride = tonumber(bb.stride)
+    local rot = bb:getRotation()
+    local inverse = bb:getInverse() == 1
+    local bw = bb.w
+    local bh = bb.h
+    self:_ensureErrorBuffers(w)
+    local curr_err = self._curr_err
+    local next_err = self._next_err
+    local wm1 = w - 1
+    local hm1 = h - 1
+    local isz = ffi.sizeof("int")
+    local level_tbl = LEVEL_TBL
+    local e7 = E7_TBL
+    local e5 = E5_TBL
+    local e3 = E3_TBL
+    local e1 = E1_TBL
+    local err_offset = ERR_OFFSET
+    local err_max = ERR_RANGE - 1
+
+    for y = 0, h - 1 do
+        local base, dx
+        if rot == 1 then
+            base = bw - 1 - y
+            dx = stride
+        elseif rot == 2 then
+            base = stride * (bh - 1 - y) + (bw - 1)
+            dx = -1
+        elseif rot == 3 then
+            base = y + stride * (bh - 1)
+            dx = -stride
+        else
+            base = stride * y
+            dx = 1
+        end
+        for x = 0, w - 1 do
+            local off = base + x * dx
+            local gray = data[off]
+            if inverse then gray = 255 - gray end
+            local ge = gray + curr_err[x]
+            local idx = ge + err_offset
+            if idx < 0 then idx = 0 elseif idx > err_max then idx = err_max end
+            local new_gray = level_tbl[idx]
+            local err = ge - new_gray
+            if inverse then new_gray = 255 - new_gray end
+            data[off] = new_gray
+            local eidx = err + err_offset
+            if eidx < 0 then eidx = 0 elseif eidx > err_max then eidx = err_max end
+            if x < wm1 then
+                curr_err[x + 1] = curr_err[x + 1] + e7[eidx]
+            end
+            if y < hm1 then
+                if x > 0 then
+                    next_err[x - 1] = next_err[x - 1] + e3[eidx]
+                end
+                next_err[x] = next_err[x] + e5[eidx]
+                if x < wm1 then
+                    next_err[x + 1] = next_err[x + 1] + e1[eidx]
+                end
+            end
+        end
+        ffi.copy(curr_err, next_err, w * isz)
+        ffi.fill(next_err, w * isz, 0)
+    end
+end
+
+function Dither256:_ditherGray8A(bb)
+    local w = bb:getWidth()
+    local h = bb:getHeight()
+    if w < 1 or h < 1 then return end
+    local data = ffi.cast("uint16_t*", bb.data)
+    local stride = tonumber(bb.stride)
+    local rot = bb:getRotation()
+    local inverse = bb:getInverse() == 1
+    local bw = bb.w
+    local bh = bb.h
+    local rowstep16 = rshift(stride, 1)
+    local step
+    if rot == 1 then
+        step = rowstep16
+    elseif rot == 2 then
+        step = -1
+    elseif rot == 3 then
+        step = -rowstep16
+    else
+        step = 1
+    end
+    self:_ensureErrorBuffers(w)
+    local curr_err = self._curr_err
+    local next_err = self._next_err
+    local wm1 = w - 1
+    local hm1 = h - 1
+    local isz = ffi.sizeof("int")
+    local level_tbl = LEVEL_TBL
+    local e7 = E7_TBL
+    local e5 = E5_TBL
+    local e3 = E3_TBL
+    local e1 = E1_TBL
+    local err_offset = ERR_OFFSET
+    local err_max = ERR_RANGE - 1
+
+    for y = 0, h - 1 do
+        local base
+        if rot == 1 then
+            base = data + (bw - 1 - y)
+        elseif rot == 2 then
+            base = data + rowstep16 * (bh - 1 - y) + (bw - 1)
+        elseif rot == 3 then
+            base = data + rowstep16 * (bh - 1) + y
+        else
+            base = data + rowstep16 * y
+        end
+        local p = base
+        for x = 0, w - 1 do
+            local v = p[0]
+            local gray = band(v, 0xFF)
+            if inverse then gray = 255 - gray end
+            local ge = gray + curr_err[x]
+            local idx = ge + err_offset
+            if idx < 0 then idx = 0 elseif idx > err_max then idx = err_max end
+            local new_gray = level_tbl[idx]
+            local err = ge - new_gray
+            if inverse then new_gray = 255 - new_gray end
+            p[0] = band(v, 0xFF00) + new_gray
+            local eidx = err + err_offset
+            if eidx < 0 then eidx = 0 elseif eidx > err_max then eidx = err_max end
+            if x < wm1 then
+                curr_err[x + 1] = curr_err[x + 1] + e7[eidx]
+            end
+            if y < hm1 then
+                if x > 0 then
+                    next_err[x - 1] = next_err[x - 1] + e3[eidx]
+                end
+                next_err[x] = next_err[x] + e5[eidx]
+                if x < wm1 then
+                    next_err[x + 1] = next_err[x + 1] + e1[eidx]
+                end
+            end
+            p = p + step
+        end
+        ffi.copy(curr_err, next_err, w * isz)
+        ffi.fill(next_err, w * isz, 0)
+    end
+end
+
+function Dither256:slowDither(bb)
     local w = bb:getWidth()
     local h = bb:getHeight()
 
