@@ -32,13 +32,13 @@ local TYPE_BBRGB16 = 3
 local TYPE_BBRGB24 = 4
 local TYPE_BBRGB32 = 5
 
--- 漫画/图片格式
-local ALWAYS_DITHER_FORMATS = {
-    cbz = true, cbr = true, cbt = true, cb7 = true,
-    jpg = true, jpeg = true, png = true, gif = true,
-    bmp = true, tiff = true, tif = true, webp = true,
-    svg = true,
-}
+-- 像素级图像检测：统计渲染后屏幕中"中间调"像素占比。
+-- 纯文本页几乎全为纯白/纯黑（含抗锯齿边缘），图像页（照片/漫画灰度/扫描页）中间调占比高。
+-- 仅用于 KOReader 没有逐页图片统计的文档后端（mupdf 的 PDF/CBZ、单张图片等）。
+local IMAGE_MIDTONE_THRESHOLD = 0.05
+local MIDTONE_LO = 24
+local MIDTONE_HI = 231
+local MIDTONE_SAMPLE_STEP = 8
 
 -- 预计算查找表，消除每像素的除法（ARM 上除法很慢）
 -- 必须用 FFI 数组而非 Lua 表：FFI 数组可用 cdata 键直接索引且能被 JIT 跟踪
@@ -232,20 +232,17 @@ function Dither256:showAbout()
     if doc_key then
         info = info .. _("Current document: ") .. doc_key:match("([^/]+)$") .. "\n"
 
-        local ext = doc_key:match("%.([^%.]+)$")
-        if ext then
-            ext = ext:lower()
-            if ALWAYS_DITHER_FORMATS[ext] then
-                info = info .. _("Format: ") .. ext:upper() .. _(" (comic/image)") .. "\n"
-            end
-        end
-
         local doc = self.ui.document
-        if doc.getDrawnImagesStatistics then
-            local img_count, img_coverage = doc:getDrawnImagesStatistics()
-            if img_count and img_coverage then
-                info = info .. _("Image count: ") .. (img_count or 0) .. "\n"
-                info = info .. _("Coverage: ") .. string.format("%.2f", (img_coverage or 0) * 100) .. "%\n"
+        if doc then
+            if doc.provider_name then
+                info = info .. _("Engine: ") .. doc.provider_name .. "\n"
+            end
+            if doc.getDrawnImagesStatistics then
+                local img_count, img_coverage = doc:getDrawnImagesStatistics()
+                if img_count and img_coverage then
+                    info = info .. _("Image count: ") .. (img_count or 0) .. "\n"
+                    info = info .. _("Coverage: ") .. string.format("%.2f", (img_coverage or 0) * 100) .. "%\n"
+                end
             end
         end
     else
@@ -275,7 +272,7 @@ function Dither256:hookUpdateWindow()
     local self_ref = self
 
     mt._updateWindow = function(s)
-        if self_ref:shouldDither() then
+        if self_ref:shouldDither(s.bb) then
             self_ref:ditherBB(s.bb)
         end
         return self._orig_updateWindow(s)
@@ -301,7 +298,7 @@ function Dither256:unhookUpdateWindow()
     dbg("已禁用抖动")
 end
 
-function Dither256:shouldDither()
+function Dither256:shouldDither(bb)
     -- 检测UI弹出状态，避免UI抖动（优先级最高，强制启用也不抖UI）
     if self:isUIVisible() then return false end
 
@@ -317,27 +314,82 @@ function Dither256:shouldDither()
     if not self.ui then return false end
     if not self.ui.document then return false end
 
-    -- 检查文件格式：漫画/图片格式直接启用
-    if doc_key then
-        local ext = doc_key:match("%.([^%.]+)$")
-        if ext then
-            ext = ext:lower()
-            if ALWAYS_DITHER_FORMATS[ext] then
-                return true
-            end
-        end
-    end
-
-    -- 使用KOReader的图片检测
     local doc = self.ui.document
-    if doc.getDrawnImagesStatistics then
-        local img_count, img_coverage = doc:getDrawnImagesStatistics()
-        if img_count and img_coverage and img_coverage >= IMAGE_COVERAGE_THRESHOLD then
+
+    -- CRE（EPUB/FB2/TXT 等）：用 KOReader 自带的逐页图片覆盖率（免费、精确）。
+    -- 该统计只有 crengine 会填充（mupdf/picdocument 恒为 0,0），按 provider 区分。
+    if doc.provider == "crengine" and doc.getDrawnImagesStatistics then
+        local _, img_coverage = doc:getDrawnImagesStatistics()
+        if img_coverage and img_coverage >= IMAGE_COVERAGE_THRESHOLD then
             return true
         end
+        -- CRE 纯文本页（无图或覆盖率不足）：不抖动
+        return false
     end
 
-    return false
+    -- 其它文档（PDF/CBZ/单张图片等）：KOReader 无逐页图片统计，
+    -- 按渲染后像素的中间调占比判断是否为图像页（每 8px 采样，约 1-2ms）。
+    -- 文本页几乎无中间调 → 不抖；漫画/照片/扫描页 → 抖。
+    return self:hasImageContent(bb)
+end
+
+function Dither256:hasImageContent(bb)
+    if not bb or not bb.data then return false end
+    local btype = bb:getType()
+    local bpp
+    if btype == TYPE_BBRGB32 then
+        bpp = 4
+    elseif btype == TYPE_BBRGB24 then
+        bpp = 3
+    elseif btype == TYPE_BBRGB16 or btype == TYPE_BB8A then
+        bpp = 2
+    elseif btype == TYPE_BB8 then
+        bpp = 1
+    else
+        return false
+    end
+    local data = ffi.cast("uint8_t*", bb.data)
+    local stride = tonumber(bb.stride)
+    local w = bb.w
+    local h = bb.h
+    local count = 0
+    local total = 0
+    local step = MIDTONE_SAMPLE_STEP
+    local lo = MIDTONE_LO
+    local hi = MIDTONE_HI
+    for y = 0, h - 1, step do
+        local row = y * stride
+        for x = 0, w - 1, step do
+            local off = row + x * bpp
+            local r, g, b
+            if bpp == 4 or bpp == 3 then
+                r = data[off]
+                g = data[off + 1]
+                b = data[off + 2]
+            elseif btype == TYPE_BB8A then
+                local v = data[off] + lshift(data[off + 1], 8)
+                r = band(v, 0xFF)
+                g = r
+                b = r
+            elseif bpp == 2 then -- RGB565
+                local v = data[off] + lshift(data[off + 1], 8)
+                r = band(rshift(v, 11), 0x1F) * 8
+                g = band(rshift(v, 5), 0x3F) * 4
+                b = band(v, 0x1F) * 8
+            else -- BB8
+                local v = data[off]
+                r = v
+                g = v
+                b = v
+            end
+            local luma = 0.299 * r + 0.587 * g + 0.114 * b
+            if luma >= lo and luma <= hi then
+                count = count + 1
+            end
+            total = total + 1
+        end
+    end
+    return total > 0 and count / total >= IMAGE_MIDTONE_THRESHOLD
 end
 
 function Dither256:isUIVisible()
