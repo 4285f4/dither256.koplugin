@@ -18,8 +18,19 @@ ffi.cdef[[
 int __android_log_print(int prio, const char* tag, const char* fmt, ...);
 ]]
 
+local android_log_print
+do
+    -- 桌面/无 Android 环境下该符号不存在，解析失败时 dbg 退化为空操作
+    local ok, fn = pcall(function() return ffi.C.__android_log_print end)
+    if ok then
+        android_log_print = fn
+    end
+end
+
 local function dbg(msg)
-    ffi.C.__android_log_print(3, "Dither256", "%s", msg)
+    if android_log_print then
+        android_log_print(3, "Dither256", "%s", msg)
+    end
 end
 
 -- 图片覆盖率阈值
@@ -39,6 +50,12 @@ local IMAGE_MIDTONE_THRESHOLD = 0.05
 local MIDTONE_LO = 24
 local MIDTONE_HI = 231
 local MIDTONE_SAMPLE_STEP = 8
+
+-- 漫画压缩包格式（仅用于"漫画页强制全刷"功能）：
+-- 这类文档每页都是整图，KOReader 的"每章/有插图刷新"对其无效（见源码分析），只能靠全刷消残影。
+local COMIC_FORMATS = {
+    cbz = true, cbr = true, cbt = true, cb7 = true,
+}
 
 -- 预计算查找表，消除每像素的除法（ARM 上除法很慢）
 -- 必须用 FFI 数组而非 Lua 表：FFI 数组可用 cdata 键直接索引且能被 JIT 跟踪
@@ -85,6 +102,8 @@ local Dither256 = WidgetContainer:extend{
     hooked = false,
     settings_path = "/sdcard/koreader/dither256_settings.lua",
     global_enabled = false,
+    comic_full_refresh = false,
+    setdirty_hooked = false,
     doc_overrides = {},
 }
 
@@ -102,6 +121,10 @@ function Dither256:init()
 
     if self.global_enabled then
         self:hookUpdateWindow()
+    end
+
+    if self.comic_full_refresh then
+        self:hookSetDirty()
     end
 end
 
@@ -176,6 +199,23 @@ function Dither256:getSubMenuItems()
     table.insert(items, {
         text = "─────────────",
         enabled = false,
+    })
+
+    table.insert(items, {
+        text = _("Force full refresh on CBZ/CBR/CBT/CB7 pages"),
+        checked_func = function() return self.comic_full_refresh end,
+        help_text = _("KOReader's per-chapter and on-image-page full refresh options only work for EPUB (CRe). Comic archives (CBZ/CBR/CBT/CB7) are full-page images, so without this option partial refresh will leave ghosting. When enabled, every comic page turn performs a full refresh. EPUB, PDF and the file manager are not affected."),
+        callback = function()
+            self.comic_full_refresh = not self.comic_full_refresh
+            self:saveSettings()
+            if self.comic_full_refresh then
+                self:hookSetDirty()
+                self:showMessage(_("Comic pages will get a full refresh every page turn"))
+            else
+                self:unhookSetDirty()
+                self:showMessage(_("Comic full refresh disabled"))
+            end
+        end,
     })
 
     table.insert(items, {
@@ -296,6 +336,65 @@ function Dither256:unhookUpdateWindow()
 
     self.hooked = false
     dbg("已禁用抖动")
+end
+
+-- 插件实例是否仍挂在一个"活着的"阅读器上。
+-- KOReader 里阅读器关闭后插件实例不会被清理，其闭包钩子仍残留，
+-- 用 ReaderUI 对话框是否仍在窗口栈中来判断，避免误伤文件管理器/其它书籍。
+function Dither256:isCurrentReader()
+    if not self.dialog then return false end
+    local UIManager = require("ui/uimanager")
+    local stack = UIManager._window_stack
+    if stack then
+        for i = 1, #stack do
+            local entry = stack[i]
+            if entry and entry.widget == self.dialog then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- 漫画文档（CBZ 等）每页都是整图，KOReader 的"每章/有插图时刷新"只对 CRE(EPUB) 有效，
+-- 这里把漫画文档翻页的 partial 刷新提升为 full，消除残影，且不影响 EPUB 的原生全刷设置。
+function Dither256:shouldForceFullRefresh()
+    if not self.comic_full_refresh then return false end
+    if not self:isCurrentReader() then return false end
+    if self:isUIVisible() then return false end
+    local doc_key = self:getCurrentDocKey()
+    if not doc_key then return false end
+    local ext = doc_key:match("%.([^%.]+)$")
+    if not ext or not COMIC_FORMATS[ext:lower()] then return false end
+    return true
+end
+
+function Dither256:hookSetDirty()
+    if self.setdirty_hooked then return end
+    local UIManager = require("ui/uimanager")
+    self._orig_setDirty = UIManager.setDirty
+    local self_ref = self
+    UIManager.setDirty = function(self, widget, refreshtype, refreshregion, refreshdither)
+        -- 只提升"整屏 partial 刷新"（翻页/平移/缩放），带区域的 UI 局部刷新不动
+        if refreshtype == "partial" and refreshregion == nil
+            and widget == self_ref.dialog
+            and self_ref:shouldForceFullRefresh() then
+            refreshtype = "full"
+            dbg("comic: partial -> full refresh")
+        end
+        return self_ref._orig_setDirty(self, widget, refreshtype, refreshregion, refreshdither)
+    end
+    self.setdirty_hooked = true
+    dbg("已启用漫画页强制全刷")
+end
+
+function Dither256:unhookSetDirty()
+    if not self.setdirty_hooked then return end
+    local UIManager = require("ui/uimanager")
+    UIManager.setDirty = self._orig_setDirty
+    self._orig_setDirty = nil
+    self.setdirty_hooked = false
+    dbg("已禁用漫画页强制全刷")
 end
 
 function Dither256:shouldDither(bb)
@@ -907,6 +1006,7 @@ function Dither256:saveSettings()
     if f then
         f:write("return {\n")
         f:write("  global_enabled = " .. tostring(self.global_enabled) .. ",\n")
+        f:write("  comic_full_refresh = " .. tostring(self.comic_full_refresh) .. ",\n")
         f:write("  doc_overrides = {\n")
         for k, v in pairs(self.doc_overrides) do
             local file = io.open(k, "r")
@@ -934,6 +1034,11 @@ function Dither256:loadSettings()
         else
             self.global_enabled = false
         end
+        if content:find("comic_full_refresh = true") then
+            self.comic_full_refresh = true
+        else
+            self.comic_full_refresh = false
+        end
         self.doc_overrides = {}
         for path, enabled in content:gmatch('%["(.-)"%]%s*=%s*(true)') do
             local file = io.open(path, "r")
@@ -952,6 +1057,7 @@ function Dither256:loadSettings()
         dbg("加载设置完成")
     else
         self.global_enabled = false
+        self.comic_full_refresh = false
         self.doc_overrides = {}
         dbg("设置文件不存在，使用默认值")
     end

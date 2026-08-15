@@ -66,3 +66,18 @@ msgstr "全局开关：关闭"
 
 msgid "Converts 256-level grayscale images to 16-level grayscale using dithering, optimizing e-ink display quality."
 msgstr "将256阶灰度图片通过抖动算法转换为16阶灰度显示，优化墨水屏显示效果。"
+
+msgid "Engine: "
+msgstr "引擎："
+
+msgid "Force full refresh on CBZ/CBR/CBT/CB7 pages"
+msgstr "在 CBZ/CBR/CBT/CB7 页面强制全屏刷新"
+
+msgid "KOReader's per-chapter and on-image-page full refresh options only work for EPUB (CRe). Comic archives (CBZ/CBR/CBT/CB7) are full-page images, so without this option partial refresh will leave ghosting. When enabled, every comic page turn performs a full refresh. EPUB, PDF and the file manager are not affected."
+msgstr "KOReader 的“每章”与“有插图时刷新”仅对 EPUB（CRe）有效。漫画压缩包（CBZ/CBR/CBT/CB7）每页均为整幅图片，不开启本选项时局部刷新会残留上一页残影。开启后每次翻页都执行全屏刷新。不影响 EPUB、PDF 及文件管理器的刷新设置。"
+
+msgid "Comic pages will get a full refresh every page turn"
+msgstr "漫画页面翻页将改为全屏刷新"
+
+msgid "Comic full refresh disabled"
+msgstr "已关闭漫画全屏刷新"

@@ -66,3 +66,18 @@ msgstr "Global toggle: Off"
 
 msgid "Converts 256-level grayscale images to 16-level grayscale using dithering, optimizing e-ink display quality."
 msgstr "Converts 256-level grayscale images to 16-level grayscale using dithering, optimizing e-ink display quality."
+
+msgid "Engine: "
+msgstr "Engine: "
+
+msgid "Force full refresh on CBZ/CBR/CBT/CB7 pages"
+msgstr "Force full refresh on CBZ/CBR/CBT/CB7 pages"
+
+msgid "KOReader's per-chapter and on-image-page full refresh options only work for EPUB (CRe). Comic archives (CBZ/CBR/CBT/CB7) are full-page images, so without this option partial refresh will leave ghosting. When enabled, every comic page turn performs a full refresh. EPUB, PDF and the file manager are not affected."
+msgstr "KOReader's per-chapter and on-image-page full refresh options only work for EPUB (CRe). Comic archives (CBZ/CBR/CBT/CB7) are full-page images, so without this option partial refresh will leave ghosting. When enabled, every comic page turn performs a full refresh. EPUB, PDF and the file manager are not affected."
+
+msgid "Comic pages will get a full refresh every page turn"
+msgstr "Comic pages will get a full refresh every page turn"
+
+msgid "Comic full refresh disabled"
+msgstr "Comic full refresh disabled"
