@@ -33,9 +33,6 @@ local function dbg(msg)
     end
 end
 
--- 图片覆盖率阈值
-local IMAGE_COVERAGE_THRESHOLD = 0.075
-
 -- KOReader blitbuffer 类型 (ffi/blitbuffer.lua)
 local TYPE_BB8 = 1
 local TYPE_BB8A = 2
@@ -429,14 +426,15 @@ function Dither256:shouldDither(bb)
 
     local doc = self.ui.document
 
-    -- CRE（EPUB/FB2/TXT 等）：用 KOReader 自带的逐页图片覆盖率（免费、精确）。
+    -- CRE（EPUB/FB2/TXT 等）：用 KOReader 自带的逐页图片统计（免费、精确）。
     -- 该统计只有 crengine 会填充（mupdf/picdocument 恒为 0,0），按 provider 区分。
+    -- 有图就抖，不按覆盖率过滤——小插图同样受益于抖动。
     if doc.provider == "crengine" and doc.getDrawnImagesStatistics then
-        local _, img_coverage = doc:getDrawnImagesStatistics()
-        if img_coverage and img_coverage >= IMAGE_COVERAGE_THRESHOLD then
+        local img_count, _ = doc:getDrawnImagesStatistics()
+        if img_count and img_count > 0 then
             return true
         end
-        -- CRE 纯文本页（无图或覆盖率不足）：不抖动
+        -- CRE 纯文本页（无图）：不抖动
         return false
     end
 
