@@ -298,6 +298,10 @@ function Dither256:showAbout()
     self:showMessage(info)
 end
 
+-- 模块级变量，记住屏幕 _updateWindow 的真正原始函数，
+-- 防止切换书本时新实例重复包装（hook 链叠加导致每帧抖动多次）。
+local _screen_orig_updateWindow = nil
+
 function Dither256:hookUpdateWindow()
     if self.hooked then return end
 
@@ -305,25 +309,17 @@ function Dither256:hookUpdateWindow()
     local screen = Device.screen
     local mt = getmetatable(screen).__index
 
-    self._orig_updateWindow = mt._updateWindow
+    -- 先还原真正的原始函数，去掉之前任何实例留下的 hook
+    if _screen_orig_updateWindow then
+        mt._updateWindow = _screen_orig_updateWindow
+    else
+        _screen_orig_updateWindow = mt._updateWindow
+    end
+    self._orig_updateWindow = _screen_orig_updateWindow
     local self_ref = self
 
-    -- ImageViewer 主动声明 dithered=true，应对其全屏图片做像素级抖动。
-    -- 定义为局部函数，不往 Dither256 类上加新方法，避免干扰 JIT trace。
-    local function viewerWantsDither(bb)
-        local UIManager = require("ui/uimanager")
-        local stack = UIManager._window_stack or UIManager._widget_stack
-        if stack and #stack > 1 then
-            local top_entry = stack[#stack]
-            if top_entry and top_entry.widget and top_entry.widget.dithered then
-                return self_ref:hasImageContent(bb)
-            end
-        end
-        return false
-    end
-
     mt._updateWindow = function(s)
-        if self_ref:shouldDither(s.bb) or viewerWantsDither(s.bb) then
+        if self_ref:shouldDither(s.bb) then
             self_ref:ditherBB(s.bb)
         end
         return self._orig_updateWindow(s)
@@ -344,6 +340,7 @@ function Dither256:unhookUpdateWindow()
         mt._updateWindow = self._orig_updateWindow
         self._orig_updateWindow = nil
     end
+    _screen_orig_updateWindow = nil
 
     self.hooked = false
     dbg("已禁用抖动")
@@ -411,6 +408,12 @@ end
 function Dither256:shouldDither(bb)
     -- 检测UI弹出状态，避免UI抖动（优先级最高，强制启用也不抖UI）
     if self:isUIVisible() then return false end
+    -- 只有栈顶是阅读器对话框时才抖（文件管理器、历史记录等覆盖层不抖）
+    local UIManager = require("ui/uimanager")
+    local stack = UIManager._window_stack or UIManager._widget_stack
+    if not stack or #stack < 1 then return false end
+    local top = stack[#stack]
+    if not (top and top.widget == self.dialog) then return false end
 
     local doc_key = self:getCurrentDocKey()
 
@@ -426,21 +429,24 @@ function Dither256:shouldDither(bb)
 
     local doc = self.ui.document
 
+    -- 纯图格式（CBZ/CBR/CBT/CB7）：每页都是整图，直接抖，不做像素检测。
+    local ext = doc_key and doc_key:match("%.([^%.]+)$")
+    if ext and COMIC_FORMATS[ext:lower()] then
+        return true
+    end
+
     -- CRE（EPUB/FB2/TXT 等）：用 KOReader 自带的逐页图片统计（免费、精确）。
-    -- 该统计只有 crengine 会填充（mupdf/picdocument 恒为 0,0），按 provider 区分。
     -- 有图就抖，不按覆盖率过滤——小插图同样受益于抖动。
     if doc.provider == "crengine" and doc.getDrawnImagesStatistics then
         local img_count, _ = doc:getDrawnImagesStatistics()
         if img_count and img_count > 0 then
             return true
         end
-        -- CRE 纯文本页（无图）：不抖动
         return false
     end
 
-    -- 其它文档（PDF/CBZ/单张图片等）：KOReader 无逐页图片统计，
+    -- 其它文档（PDF 等）：KOReader 无逐页图片统计，
     -- 按渲染后像素的中间调占比判断是否为图像页（每 8px 采样，约 1-2ms）。
-    -- 文本页几乎无中间调 → 不抖；漫画/照片/扫描页 → 抖。
     return self:hasImageContent(bb)
 end
 
