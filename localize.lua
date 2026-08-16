@@ -5,16 +5,29 @@ ffi.cdef[[
 int __android_log_print(int prio, const char* tag, const char* fmt, ...);
 ]]
 
+local android_log_print
+do
+    local ok, fn = pcall(function() return ffi.C.__android_log_print end)
+    if ok then android_log_print = fn end
+end
+
 local function dbg(msg)
-    ffi.C.__android_log_print(3, "Dither256", "%s", msg)
+    if android_log_print then
+        android_log_print(3, "Dither256", "%s", msg)
+    end
 end
 
 local T = {}
 
-function T.setup()
-    local lang = G_reader_settings and G_reader_settings:readSetting("language") or "C"
-    if not lang or lang == "C" or lang == "" or lang:match("^en_US") then
-        dbg("localize: language=" .. tostring(lang) .. ", skipped (disabled locale)")
+--- 加载插件翻译文件。
+-- @param dir 插件根目录路径（可选，不传则通过 debug.getinfo 推断）
+function T.setup(dir)
+    if not G_reader_settings then return end
+    -- 优先读 settings（用户手动设置过语言时有值），
+    -- 否则读 gettext 当前语言（首次启动时由系统 locale 推断）
+    local lang = G_reader_settings:readSetting("language")
+                or (_ and _.current_lang ~= "C" and _.current_lang)
+    if not lang or lang == "" or lang == "C" or lang == "POSIX" or lang:match("^en[_US]*$") then
         return
     end
 
@@ -23,12 +36,13 @@ function T.setup()
         lang = lang:sub(1, dot - 1)
     end
 
-    local src = debug.getinfo(2, "S")
-    local plugin_dir = src and src.source:match("^@(.*)/[^/]+%.lua$")
+    local plugin_dir = dir
     if not plugin_dir then
-        dbg("localize: cannot resolve plugin dir")
-        return
+        -- 定位 localize.lua 自身所在目录，不依赖调用者栈帧
+        local src = debug.getinfo(1, "S")
+        plugin_dir = src and src.source:match("^@(.*)/[^/]+%.lua$")
     end
+    if not plugin_dir then return end
 
     local mo = plugin_dir .. "/l10n/" .. lang .. "/koreader.mo"
     local f = io.open(mo, "rb")
@@ -41,8 +55,6 @@ function T.setup()
     local ok, err = pcall(_.loadMO, mo)
     if not ok then
         dbg("localize: loadMO failed: " .. tostring(err))
-    else
-        dbg("localize: loaded " .. mo)
     end
 end
 

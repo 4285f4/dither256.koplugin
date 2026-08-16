@@ -105,7 +105,7 @@ local Dither256 = WidgetContainer:extend{
 }
 
 function Dither256:init()
-    localize.setup()
+    localize.setup(self.path)
     self:loadSettings()
     if jit.opt and jit.opt.start then
         pcall(jit.opt.start, "hotloop=150", "maxmcode=8192")
@@ -126,7 +126,7 @@ function Dither256:init()
 end
 
 function Dither256:addToMainMenu(menu_items)
-    localize.setup()
+    localize.setup(self.path)
     menu_items.dither256 = {
         sorting_hint = "more_tools",
         text = _("256-level grayscale dither"),
@@ -135,7 +135,7 @@ function Dither256:addToMainMenu(menu_items)
 end
 
 function Dither256:getSubMenuItems()
-    localize.setup()
+    localize.setup(self.path)
     local items = {}
 
     table.insert(items, {
@@ -262,7 +262,7 @@ function Dither256:showMessage(msg)
 end
 
 function Dither256:showAbout()
-    localize.setup()
+    localize.setup(self.path)
     local info = _("Floyd-Steinberg error diffusion algorithm") .. "\n" .. _("Optimizes e-ink display quality") .. "\n\n"
 
     local doc_key = self:getCurrentDocKey()
